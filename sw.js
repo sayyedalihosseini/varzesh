@@ -1,5 +1,5 @@
 /* Bump VERSION on every release, so phones pick up new exercises next time they are online. */
-const VERSION = 'v10';
+const VERSION = 'v11';
 const FILES = ['./', 'index.html', 'app.css', 'character.js', 'bank.js', 'app.js', 'vazirmatn.woff2',
   'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 const CACHE = 'varzesh-' + VERSION;

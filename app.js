@@ -282,25 +282,28 @@
     o.connect(g).connect(audio.destination); o.start(t); o.stop(t + len + .05);
   }
 
-  // Ring split into pieces. For repetitions there is one piece per repetition.
+  // One unbroken line fills the ring at a steady speed. For repetitions, thin gaps on top mark each one.
   function ring(count) {
-    const N = count > 1 && count <= 40 ? count : 1, R = 194, gap = N > 1 ? Math.min(.05, 1.6 / N) : 0;
-    const pt = a => `${(200 + R * Math.sin(a)).toFixed(2)} ${(200 - R * Math.cos(a)).toFixed(2)}`;
-    const arc = i => {
-      const a = (i / N) * 2 * Math.PI + gap / 2, b = ((i + 1) / N) * 2 * Math.PI - gap / 2;
-      return N === 1 ? `M200 6A194 194 0 0 1 200 394A194 194 0 0 1 200 6` : `M${pt(a)}A${R} ${R} 0 ${b - a > Math.PI ? 1 : 0} 1 ${pt(b)}`;
-    };
-    const all = Array.from({ length: N }, (_, i) => arc(i));
-    return `<svg class="ring" viewBox="0 0 400 400" aria-hidden="true">${all.map(d => `<path class="track" d="${d}"/>`).join('')}
-      ${all.map(d => `<path class="fill" pathLength="100" stroke-dasharray="0 200" d="${d}"/>`).join('')}</svg>`;
+    const N = count > 1 && count <= 40 ? count : 0, d = 'M200 6A194 194 0 0 1 200 394A194 194 0 0 1 200 6';
+    const gaps = Array.from({ length: N }, (_, i) => {
+      const a = i / N * 2 * Math.PI, at = r => `${(200 + r * Math.sin(a)).toFixed(2)} ${(200 - r * Math.cos(a)).toFixed(2)}`;
+      return `M${at(187)}L${at(201)}`;
+    }).join('');
+    return `<svg class="ring" viewBox="0 0 400 400" aria-hidden="true"><path class="track" d="${d}"/>
+      <path class="fill" pathLength="1000" stroke-dasharray="0 2000" d="${d}"/>${N ? `<path class="gaps" d="${gaps}"/>` : ''}</svg>`;
   }
   function setRing(k) { // k: 0..1 of the whole circle
-    const f = app.querySelectorAll('.ring .fill');
-    f.forEach((el, i) => {
-      const v = Math.max(0, Math.min(1, k * f.length - i));
-      el.style.visibility = v > 0 ? 'visible' : 'hidden';
-      el.setAttribute('stroke-dasharray', `${(v * 100).toFixed(2)} 200`);
-    });
+    const el = app.querySelector('.ring .fill'); if (!el) return;
+    const v = Math.max(0, Math.min(1, k));
+    el.style.visibility = v > 0 ? 'visible' : 'hidden';
+    el.setAttribute('stroke-dasharray', `${(v * 1000).toFixed(3)} 2000`);
+  }
+  // Runs f on every screen refresh until stopped, so movement has no visible steps.
+  function everyFrame(f) {
+    let id, off = false;
+    const loop = () => { if (off) return; f(); if (!off) id = requestAnimationFrame(loop); };
+    id = requestAnimationFrame(loop);
+    return () => { off = true; cancelAnimationFrame(id); };
   }
 
   function player(id) {
@@ -309,7 +312,7 @@
     // set 1 (all its parts), set 2 (all its parts), then the next exercise
     const queue = turns(s), old = unfinished(s);
     const did = new Set(old ? old.did : []); // turns he really did, not the ones he skipped
-    let at = old ? old.at : 0, drawnAt = 0, stage = 'ready', anim = null, timer = null, lock = null, gone = false, paused = false;
+    let at = old ? old.at : 0, drawnAt = 0, stage = 'ready', anim = null, timer = null, still = null, lock = null, gone = false, paused = false;
     app.classList.add('playing');
 
     const wake = async () => {
@@ -320,7 +323,7 @@
       } catch (e) { /* the screen may dim; the workout still runs */ }
     };
     wake(); document.addEventListener('visibilitychange', wake);
-    const halt = () => { clearInterval(timer); if (anim) anim.stop(); anim = null; };
+    const halt = () => { clearInterval(timer); if (still) still(); still = null; if (anim) anim.stop(); anim = null; };
     onLeave(() => {
       gone = true; halt(); if (lock) lock.release();
       document.removeEventListener('visibilitychange', wake); app.classList.remove('playing');
@@ -337,27 +340,34 @@
     const prev = () => { at--; stage = 'rest'; wait(prefs.side || 5, 'آماده شوید'); };
     const frame = (q, inside, info, ctrls) => {
       drawnAt = performance.now(); keepPlace();
-      app.innerHTML = `<header class="top"><a class="back" href="#/set/${id}">${arrow}خروج</a><span class="muted">تمرین ${fa(q.i + 1)} از ${fa(s.items.length)}</span></header>
+      app.innerHTML = `<header class="top"><a class="back" href="#/set/${id}">${arrow}خروج</a><span class="where">تمرین <b>${fa(q.i + 1)}</b> از ${fa(s.items.length)}</span>
+          <div class="total" aria-hidden="true">${s.items.map((_, i) => `<i${i === q.i ? ' class="now"' : ''}><b style="transform:scaleX(${i < q.i ? 1 : 0})"></b></i>`).join('')}</div></header>
         <div class="dialbox"><div class="dial">${inside}</div></div><div class="info">${info}</div><div class="ctrls">${ctrls}</div>`;
+    };
+    // Bar at the top: one piece per exercise. The current piece fills as its turns are done.
+    const setTotal = part => {
+      const mine = queue.filter(x => x.i === queue[at].i), el = app.querySelector('.total .now b');
+      if (el) el.style.transform = `scaleX(${((mine.indexOf(queue[at]) + Math.min(1, part)) / mine.length).toFixed(4)})`;
     };
     const turn = q => [q.it.sets > 1 ? `نوبت ${fa(q.n)} از ${fa(q.it.sets)}` : '', q.part.label || ''].filter(Boolean).join('، ');
 
     // Countdown with no character: before the first exercise, between turns, and in rests.
     function wait(secs, title) {
       halt(); const q = queue[at];
-      const fresh = q.n === 1 && q.k === 0;
+      const fresh = q.n === 1 && q.k === 0, rest = title === 'استراحت';
       frame(q, `${ring(1)}<div class="count"><p>${title}</p><p class="num" id="num">${fa(secs)}</p><p>ثانیه</p></div>`,
         `<p class="muted">${stage === 'ready' && !at ? 'تمرین اول' : 'بعدی'}</p><h2>${esc(q.ex.name)}</h2>
          <p class="round">${turn(q)}${turn(q) ? '، ' : ''}${amount(q.it)}</p>${fresh ? `<p class="muted tip">${esc(q.ex.how[0])}</p>` : ''}`,
-        `<button class="btn quiet" id="more">۱۰+ ثانیه</button>${prevBtn()}<button class="btn main" id="next">شروع</button>`);
+        `<button class="btn quiet" id="more">۱۰+ ثانیه</button>${prevBtn()}<button class="btn main${rest ? ' long' : ''}" id="next">${rest ? 'رد کردن استراحت' : 'شروع'}</button>`);
+      setTotal(0);
       let total = secs, end = Date.now() + secs * 1000, shown = secs;
       const step = () => {
         const left = Math.max(0, (end - Date.now()) / 1000), c = Math.ceil(left);
-        setRing(1 - left / total);
         if (c !== shown) { shown = c; document.getElementById('num').textContent = fa(c); if (c > 0 && c <= 3) beep(520, .12, .15); }
         if (left <= 0) { beep(780, .22, .45); work(); }
       };
       timer = setInterval(step, 50); step();
+      if (stage !== 'work') still = everyFrame(() => setRing(1 - Math.max(0, end - Date.now()) / 1000 / total));
       click('next', move(work)); click('prev', move(prev)); click('more', () => { end += 10000; total += 10; });
     }
 
@@ -368,11 +378,11 @@
         `<h2>${esc(q.ex.name)}</h2><p class="big"><span id="num">${fa(reps ? 1 : q.it.amount)}</span> <small>${reps ? `از ${fa(q.it.amount)} تکرار` : 'ثانیه'}</small></p><p class="round">${turn(q) || '&nbsp;'}</p>`,
         `<button class="btn quiet" id="pause">توقف</button>${prevBtn()}<button class="btn main" id="next">${at === queue.length - 1 ? 'پایان' : 'بعدی'}</button>`);
       let shown = reps ? 1 : q.it.amount;
-      setRing(0);
+      setRing(0); setTotal(0);
       anim = Character.play(app.querySelector('.disc'), q.ex, q.part, {
         speed,
         onTick(ms) { // the same clock moves the body, the number and the ring
-          setRing(ms / total);
+          setRing(ms / total); setTotal(ms / total);
           if (ms >= total / 2) did.add(at);
           if (ms >= total) { beep(780, .22, .45); return next(); }
           const now = reps ? Math.floor(ms / one) + 1 : Math.ceil((total - ms) / 1000 / speed);
@@ -404,9 +414,9 @@
       const end = Date.now() + prefs.finish * 1000;
       timer = setInterval(() => {
         const left = end - Date.now();
-        setRing(Math.max(0, left / 1000 / prefs.finish));
-        if (left <= 0) { clearInterval(timer); swap('/'); }
+        if (left <= 0) { halt(); swap('/'); }
       }, 50);
+      still = everyFrame(() => setRing((end - Date.now()) / 1000 / prefs.finish));
     }
     if (prefs.start > 0) wait(prefs.start, 'آماده شوید'); else work();
   }
